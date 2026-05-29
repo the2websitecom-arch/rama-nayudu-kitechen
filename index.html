@@ -1,0 +1,914 @@
+advance verson of menu 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Santosh Family Daba Menu Manager</title>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=DM+Sans:wght@300;400;500;700;800&display=swap" rel="stylesheet"/>
+
+<script type="module">
+const firebaseConfig = {
+  apiKey: "AIzaSyDXmEp_dUMIPT793SwW0Y-0UaqPg-XHlbU",
+  authDomain: "restaurant-2-ccbb9.firebaseapp.com",
+  databaseURL: "https://restaurant-2-ccbb9-default-rtdb.firebaseio.com",
+  projectId: "restaurant-2-ccbb9",
+  storageBucket: "restaurant-2-ccbb9.firebasestorage.app",
+  messagingSenderId: "78404136228",
+  appId: "1:78404136228:web:90604c4448657de6ca97b1",
+  measurementId: "G-CNCGHK92SE"
+};
+
+const NOT_CONFIGURED = firebaseConfig.apiKey === "YOUR_API_KEY";
+const DEFAULT_PASSWORD = "admin123";
+const CATS = ["Starters", "Curry", "Dal", "Roti", "Rice", "South Indian", "North Indian", "Drinks", "Desserts"];
+let selectedCategory = "";
+let ownerPw = localStorage.getItem("ownerPassword") || DEFAULT_PASSWORD;
+let isOwner = false;
+let menu = {};
+let orders = {};
+let pendingKey = null;
+let modalQty = 1;
+let editingKey = null;
+let db, menuRef, ordersRef;
+let firebaseReady = false;
+let initializeApp, getDatabase, ref, push, remove, onValue, update, set;
+
+function useLocal() {
+  return NOT_CONFIGURED || !firebaseReady;
+}
+
+async function startApp() {
+  renderCategories();
+  renderMenu();
+  updateStats();
+
+  if (NOT_CONFIGURED) {
+    document.getElementById("setup-banner").style.display = "block";
+    return;
+  }
+
+  renderCategories();
+  renderMenu();
+  updateStats();
+  document.getElementById("setup-banner").style.display = "none";
+
+  try {
+    ({ initializeApp } = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js"));
+    ({ getDatabase, ref, push, remove, onValue, update, set } =
+      await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js"));
+
+    const app = initializeApp(firebaseConfig);
+    db = getDatabase(app);
+    menuRef = ref(db, "menu");
+    ordersRef = ref(db, "orders");
+    firebaseReady = true;
+
+    onValue(ref(db, "settings/ownerPassword"), snap => {
+      ownerPw = snap.val() || localStorage.getItem("ownerPassword") || DEFAULT_PASSWORD;
+    });
+
+    onValue(menuRef, snap => {
+      menu = snap.val() || {};
+      renderCategories();
+      renderMenu();
+      updateStats();
+    });
+
+    onValue(ordersRef, snap => {
+      orders = snap.val() || {};
+      updateBadge();
+      updateStats();
+      if (isOwner && document.getElementById("orders-section").classList.contains("active")) renderOrders();
+    });
+  } catch (err) {
+    console.warn("Firebase could not load. Running in local mode.", err);
+    firebaseReady = false;
+    document.getElementById("setup-banner").style.display = "block";
+    document.getElementById("setup-banner").innerHTML =
+      "<strong>Local menu mode</strong>Categories are ready. Firebase did not load in this browser, so changes stay on this device until the page can connect.";
+    renderCategories();
+    renderMenu();
+    updateStats();
+  }
+}
+
+window.handleOwnerBtn = () => isOwner ? logoutOwner() : openLoginModal();
+
+window.openLoginModal = () => {
+  document.getElementById("pw-input").value = "";
+  document.getElementById("pw-error").style.display = "none";
+  document.getElementById("login-modal").classList.add("open");
+  setTimeout(() => document.getElementById("pw-input").focus(), 100);
+};
+window.closeLoginModal = () => document.getElementById("login-modal").classList.remove("open");
+
+window.tryLogin = () => {
+  if (document.getElementById("pw-input").value === ownerPw) {
+    isOwner = true;
+    closeLoginModal();
+    applyOwnerMode();
+    if (document.getElementById("orders-section").classList.contains("active")) renderOrdersView();
+  } else {
+    document.getElementById("pw-error").style.display = "block";
+    document.getElementById("pw-input").value = "";
+    document.getElementById("pw-input").focus();
+  }
+};
+
+document.getElementById("pw-input").addEventListener("keydown", e => {
+  if (e.key === "Enter") tryLogin();
+});
+
+function logoutOwner() {
+  if (!confirm("Logout from owner mode?")) return;
+  isOwner = false;
+  applyOwnerMode();
+  renderOrdersView();
+}
+
+function applyOwnerMode() {
+  const btn = document.getElementById("owner-btn");
+  btn.classList.toggle("logged-in", isOwner);
+  document.getElementById("owner-dot-wrap").innerHTML = isOwner ? '<div class="owner-dot"></div>' : "";
+  document.getElementById("owner-btn-text").textContent = isOwner ? "Owner Logout" : "Owner Login";
+  document.getElementById("add-form").style.display = isOwner ? "block" : "none";
+  document.getElementById("password-panel").style.display = isOwner ? "block" : "none";
+  renderCategories();
+  renderMenu();
+}
+
+window.switchTab = tab => {
+  document.querySelectorAll(".header-tab").forEach((t, i) =>
+    t.classList.toggle("active", ["menu", "orders"][i] === tab));
+  document.getElementById("menu-section").classList.toggle("active", tab === "menu");
+  document.getElementById("orders-section").classList.toggle("active", tab === "orders");
+  if (tab === "orders") renderOrdersView();
+};
+
+function renderOrdersView() {
+  document.getElementById("orders-locked").style.display = isOwner ? "none" : "block";
+  document.getElementById("orders-content").style.display = isOwner ? "block" : "none";
+  if (isOwner) renderOrders();
+}
+
+window.selectCategory = cat => {
+  selectedCategory = selectedCategory === cat ? "" : cat;
+  renderCategories();
+  renderMenu();
+};
+
+window.openAddForm = () => {
+  document.getElementById("add-trigger").style.display = "none";
+  document.getElementById("add-form-card").style.display = "block";
+  document.getElementById("add-form-error").style.display = "none";
+  ["n-name", "n-price"].forEach(id => document.getElementById(id).value = "");
+  document.getElementById("n-type").value = "veg";
+  document.getElementById("n-cat").value = CATS[0];
+  setTimeout(() => document.getElementById("n-name").focus(), 50);
+};
+window.closeAddForm = () => {
+  document.getElementById("add-trigger").style.display = "block";
+  document.getElementById("add-form-card").style.display = "none";
+};
+
+window.addItem = async () => {
+  if (!isOwner) return;
+  const name = document.getElementById("n-name").value.trim();
+  const price = parseInt(document.getElementById("n-price").value, 10);
+  const type = document.getElementById("n-type").value;
+  const category = document.getElementById("n-cat").value;
+  const errEl = document.getElementById("add-form-error");
+  if (!name) { errEl.textContent = "Please enter an item name."; errEl.style.display = "block"; return; }
+  if (!price || price < 1) { errEl.textContent = "Please enter a valid price."; errEl.style.display = "block"; return; }
+  const item = { name, price, type, category, active: true };
+  if (useLocal()) {
+    menu["local_" + Date.now()] = item;
+    renderCategories();
+    renderMenu();
+    updateStats();
+  } else {
+    await push(menuRef, item);
+  }
+  selectedCategory = category;
+  closeAddForm();
+  showToast("Item added");
+};
+
+window.toggleEdit = key => {
+  if (!isOwner) return;
+  if (editingKey && editingKey !== key) {
+    const prev = document.getElementById("edit-" + editingKey);
+    if (prev) prev.style.display = "none";
+  }
+  const el = document.getElementById("edit-" + key);
+  if (!el) return;
+  const isOpen = el.style.display === "flex";
+  el.style.display = isOpen ? "none" : "flex";
+  editingKey = isOpen ? null : key;
+};
+
+window.saveEdit = async key => {
+  if (!isOwner) return;
+  const name = document.getElementById("en-" + key).value.trim();
+  const price = parseInt(document.getElementById("ep-" + key).value, 10);
+  const type = document.getElementById("et-" + key).value;
+  const category = document.getElementById("ec-" + key).value;
+  if (!name || !price || price < 1) { alert("Fill all fields correctly"); return; }
+  if (useLocal()) {
+    menu[key] = { ...menu[key], name, price, type, category };
+    renderCategories();
+    renderMenu();
+  } else {
+    await update(ref(db, "menu/" + key), { name, price, type, category });
+  }
+  selectedCategory = category;
+  showToast("Item updated");
+};
+
+window.toggleItemStatus = async key => {
+  if (!isOwner || !menu[key]) return;
+  const active = menu[key].active === false;
+  if (useLocal()) {
+    menu[key].active = active;
+    renderCategories();
+    renderMenu();
+    updateStats();
+  } else {
+    await update(ref(db, "menu/" + key), { active });
+  }
+  showToast(active ? "Item is ON" : "Item is OFF");
+};
+
+window.deleteItem = async key => {
+  if (!isOwner) return;
+  const item = menu[key];
+  if (!confirm('Delete "' + item.name + '"?')) return;
+  if (useLocal()) {
+    delete menu[key];
+    renderCategories();
+    renderMenu();
+    updateStats();
+  } else {
+    await remove(ref(db, "menu/" + key));
+  }
+  showToast("Item deleted");
+};
+
+window.openOrderModal = key => {
+  const item = menu[key];
+  if (!item || item.active === false) return;
+  pendingKey = key;
+  modalQty = 1;
+  document.getElementById("table-no").value = "";
+  document.getElementById("modal-item-name").textContent = item.name;
+  document.getElementById("modal-item-price").textContent = "Rs " + item.price + " per plate";
+  document.getElementById("table-error").style.display = "none";
+  updateQtyDisplay();
+  document.getElementById("order-modal").classList.add("open");
+};
+window.closeOrderModal = () => {
+  document.getElementById("order-modal").classList.remove("open");
+  pendingKey = null;
+};
+window.changeQty = d => {
+  modalQty = Math.max(1, Math.min(99, modalQty + d));
+  updateQtyDisplay();
+};
+
+function updateQtyDisplay() {
+  document.getElementById("modal-qty-display").textContent = modalQty;
+  const item = menu[pendingKey];
+  if (item) document.getElementById("modal-total-line").textContent = "Total: Rs " + (item.price * modalQty);
+}
+
+window.confirmOrder = async () => {
+  const item = menu[pendingKey];
+  const tableNo = document.getElementById("table-no").value.trim();
+  if (!item) { alert("Item not found"); closeOrderModal(); return; }
+  if (!tableNo) {
+    document.getElementById("table-error").style.display = "block";
+    document.getElementById("table-no").focus();
+    return;
+  }
+  const entry = {
+    tableNo,
+    item: item.name,
+    qty: modalQty,
+    price: item.price,
+    total: item.price * modalQty,
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    done: false
+  };
+  if (useLocal()) {
+    orders["local_" + Date.now()] = entry;
+    updateBadge();
+    updateStats();
+    if (isOwner) renderOrders();
+  } else {
+    await push(ordersRef, entry);
+  }
+  closeOrderModal();
+  showToast("Order placed");
+};
+
+window.markDone = async key => {
+  if (useLocal()) {
+    if (orders[key]) orders[key].done = true;
+    updateBadge();
+    renderOrders();
+  } else {
+    await update(ref(db, "orders/" + key), { done: true });
+  }
+};
+
+window.clearDone = async () => {
+  const done = Object.keys(orders).filter(k => orders[k].done);
+  if (!done.length) return;
+  if (useLocal()) {
+    done.forEach(k => delete orders[k]);
+    renderOrders();
+    updateStats();
+  } else {
+    const upd = {};
+    done.forEach(k => upd["orders/" + k] = null);
+    await update(ref(db), upd);
+  }
+};
+
+window.changeOwnerPassword = async () => {
+  if (!isOwner) return;
+  const current = document.getElementById("old-pass").value;
+  const next = document.getElementById("new-pass").value.trim();
+  const confirmPass = document.getElementById("confirm-pass").value.trim();
+  const msg = document.getElementById("pass-msg");
+  if (current !== ownerPw) { msg.textContent = "Current password is wrong."; msg.className = "form-msg error"; return; }
+  if (next.length < 4) { msg.textContent = "New password must be at least 4 characters."; msg.className = "form-msg error"; return; }
+  if (next !== confirmPass) { msg.textContent = "New passwords do not match."; msg.className = "form-msg error"; return; }
+  ownerPw = next;
+  localStorage.setItem("ownerPassword", next);
+  if (!useLocal()) await set(ref(db, "settings/ownerPassword"), next);
+  ["old-pass", "new-pass", "confirm-pass"].forEach(id => document.getElementById(id).value = "");
+  msg.textContent = "Password changed.";
+  msg.className = "form-msg ok";
+  showToast("Password changed");
+};
+
+function renderCategories() {
+  const html = CATS.map(cat => {
+    const count = Object.values(menu).filter(i => i.category === cat && (isOwner || i.active !== false)).length;
+    return `<button class="category-card ${selectedCategory === cat ? "selected" : ""}" onclick="selectCategory('${cat}')">
+      <span>${cat}</span>
+      <strong>${count}</strong>
+    </button>`;
+  }).join("");
+  document.getElementById("category-grid").innerHTML = html;
+}
+
+function renderMenu() {
+  if (!selectedCategory) {
+    document.getElementById("menu-list").innerHTML = `<div class="empty"><div class="empty-icon">Categories</div>Select a category to view items.</div>`;
+    return;
+  }
+
+  const items = Object.entries(menu).filter(([, v]) => v.category === selectedCategory && (isOwner || v.active !== false));
+  let html = `<div class="category-block"><div class="category-label">${selectedCategory}</div>`;
+  [
+    { type: "veg", label: "Veg" },
+    { type: "nonveg", label: "Non-Veg" }
+  ].forEach(group => {
+    const groupItems = items.filter(([, item]) => item.type === group.type);
+    if (!groupItems.length) return;
+    html += `<div class="type-group type-group-${group.type}">
+      <div class="type-group-title"><span class="type-dot dot-${group.type}"></span>${group.label}</div>
+      <div class="type-group-items">`;
+    groupItems.forEach(([key, item]) => {
+      const isOff = item.active === false;
+      html += `
+      <div class="menu-item ${isOff ? "item-off" : ""}">
+        <div class="item-topline">
+          <div class="type-dot dot-${item.type}"></div>
+          <div class="item-name">${h(item.name)} ${isOff ? '<span class="off-pill">OFF</span>' : ""}</div>
+        </div>
+        <div class="item-meta">${item.type === "veg" ? "Vegetarian kitchen special" : "House non-veg special"}</div>
+        <div class="item-price">Rs ${item.price}</div>
+        <div class="item-btns">
+          ${!isOff ? `<button class="btn btn-sm btn-success" onclick="openOrderModal('${key}')">Order</button>` : ""}
+          ${isOwner ? `
+          <button class="btn btn-sm ${isOff ? "btn-success" : "btn-warning"}" onclick="toggleItemStatus('${key}')">${isOff ? "Turn On" : "Turn Off"}</button>
+          <button class="btn btn-sm" onclick="toggleEdit('${key}')">Edit</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteItem('${key}')">Delete</button>` : ""}
+        </div>
+      </div>
+      ${isOwner ? `
+      <div class="edit-row" id="edit-${key}" style="display:none;">
+        <input id="en-${key}" value="${h(item.name)}" placeholder="Name"/>
+        <input id="ep-${key}" value="${item.price}" type="number" placeholder="Price"/>
+        <select id="et-${key}">
+          <option value="veg" ${item.type === "veg" ? "selected" : ""}>Veg</option>
+          <option value="nonveg" ${item.type === "nonveg" ? "selected" : ""}>Non-Veg</option>
+        </select>
+        <select id="ec-${key}">
+          ${CATS.map(c => `<option ${c === item.category ? "selected" : ""}>${c}</option>`).join("")}
+        </select>
+        <button class="btn btn-sm btn-accent" onclick="saveEdit('${key}')">Save</button>
+        <button class="btn btn-sm" onclick="toggleEdit('${key}')">Cancel</button>
+      </div>` : ""}`;
+    });
+    html += `</div></div>`;
+  });
+  html += "</div>";
+  if (!items.length) html = `<div class="empty"><div class="empty-icon">${selectedCategory}</div>${isOwner ? "No items in this category yet." : "No items available in this category right now."}</div>`;
+  document.getElementById("menu-list").innerHTML = html;
+}
+
+function renderOrders() {
+  const entries = Object.entries(orders);
+  const newO = entries.filter(([, o]) => !o.done);
+  const doneO = entries.filter(([, o]) => o.done);
+  let html = "";
+  if (!entries.length) {
+    html = `<div class="empty"><div class="empty-icon">Orders</div>No orders yet.</div>`;
+  } else {
+    if (newO.length) {
+      html += `<div class="section-label">New Orders (${newO.length})</div><div class="orders-grid">`;
+      newO.forEach(([key, o]) => {
+        html += `<div class="order-card">
+          <div class="order-top">
+            <div>
+              <div class="table-chip">Table ${h(o.tableNo || "-")}</div>
+              <div class="order-name">${h(o.item)}</div>
+              <div class="order-time">${h(o.time || "")}</div>
+            </div>
+            <span class="status-pill pill-new">NEW</span>
+          </div>
+          <div class="order-details">Qty: ${o.qty} plate${o.qty > 1 ? "s" : ""} | Rs ${o.price} each</div>
+          <div class="order-footer">
+            <div class="order-total">Rs ${o.total}</div>
+            <button class="btn btn-sm btn-success" onclick="markDone('${key}')">Done</button>
+          </div>
+        </div>`;
+      });
+      html += "</div>";
+    }
+    if (doneO.length) {
+      html += `<div class="section-label completed-label">Completed (${doneO.length})</div><div class="orders-grid">`;
+      doneO.forEach(([, o]) => {
+        html += `<div class="order-card done">
+          <div class="order-top">
+            <div>
+              <div class="table-chip">Table ${h(o.tableNo || "-")}</div>
+              <div class="order-name">${h(o.item)}</div>
+              <div class="order-time">${h(o.time || "")}</div>
+            </div>
+            <span class="status-pill pill-done">DONE</span>
+          </div>
+          <div class="order-details">Qty: ${o.qty} | Rs ${o.price} each</div>
+          <div class="order-footer"><div class="order-total">Rs ${o.total}</div></div>
+        </div>`;
+      });
+      html += "</div>";
+    }
+  }
+  document.getElementById("orders-list").innerHTML = html;
+}
+
+function updateStats() {
+  const visibleItems = Object.values(menu).filter(i => i.active !== false);
+  document.getElementById("s-total").textContent = Object.keys(menu).length;
+  document.getElementById("s-active").textContent = visibleItems.length;
+  document.getElementById("s-off").textContent = Object.values(menu).filter(i => i.active === false).length;
+  document.getElementById("s-orders").textContent = Object.keys(orders).length;
+}
+function updateBadge() {
+  const n = Object.values(orders).filter(o => !o.done).length;
+  const b = document.getElementById("order-badge");
+  b.style.display = n ? "flex" : "none";
+  b.textContent = n;
+}
+function showToast(msg) {
+  const t = document.getElementById("live-toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+function h(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+document.getElementById("login-modal").addEventListener("click", e => { if (e.target === e.currentTarget) closeLoginModal(); });
+document.getElementById("order-modal").addEventListener("click", e => { if (e.target === e.currentTarget) closeOrderModal(); });
+startApp();
+</script>
+
+<style>
+:root {
+  --ink:#17120f;
+  --wine:#8f1d3f;
+  --saffron:#d78a18;
+  --leaf:#0f8a66;
+  --peacock:#155c75;
+  --rose:#e74d6f;
+  --cream:#fff7ea;
+  --paper:#fffdf8;
+  --border:rgba(23,18,15,.1);
+  --muted:#77695d;
+  --danger:#be123c;
+  --success:#087f5b;
+  --warning:#b7791f;
+  --radius:8px;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{
+  font-family:'DM Sans',sans-serif;
+  background:
+    linear-gradient(90deg,rgba(143,29,63,.08) 0 12%,transparent 12% 88%,rgba(15,138,102,.08) 88%),
+    linear-gradient(180deg,#fff9ef 0%,#f4ecdc 38%,#eef8f2 100%);
+  color:var(--ink);
+  min-height:100vh;
+}
+header{
+  background:rgba(255,253,248,.9);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--border);
+  box-shadow:0 18px 46px rgba(23,18,15,.1);
+  padding:0 2.4rem;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-height:82px;
+  position:sticky;
+  top:0;
+  z-index:100;
+}
+.brand-wrap{display:flex;align-items:center;gap:12px;min-width:0;}
+.brand-mark{
+  width:54px;
+  height:54px;
+  border-radius:14px;
+  display:grid;
+  place-items:center;
+  background:linear-gradient(135deg,var(--wine),var(--saffron));
+  color:#fff;
+  font-family:'Playfair Display',serif;
+  font-size:24px;
+  box-shadow:0 16px 30px rgba(23,18,15,.16);
+}
+.logo-wrap{display:flex;flex-direction:column;gap:6px;min-width:0;}
+.logo{font-family:'Playfair Display',serif;font-size:29px;font-weight:700;color:var(--ink);line-height:1;}
+.phone-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.phone,.tagline{
+  padding:3px 8px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:800;
+}
+.phone{background:#eaf7f2;color:#0a6c52;}
+.tagline{background:#fff0d1;color:#7c3f00;}
+.header-right{display:flex;align-items:center;gap:10px;}
+.header-tabs{display:flex;gap:4px;background:#efe2d0;border:1px solid var(--border);border-radius:8px;padding:4px;}
+.header-tab{min-width:94px;padding:8px 18px;border-radius:6px;border:none;background:transparent;color:var(--muted);font:800 14px 'DM Sans',sans-serif;cursor:pointer;position:relative;}
+.header-tab.active{background:linear-gradient(135deg,var(--wine),var(--peacock));color:#fff;box-shadow:0 10px 22px rgba(34,25,20,.18);}
+.badge{position:absolute;top:-4px;right:-4px;background:var(--rose);color:#fff;font-size:10px;font-weight:700;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.owner-btn{height:42px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:#fffaf2;color:var(--muted);font:800 13px 'DM Sans',sans-serif;cursor:pointer;display:flex;align-items:center;gap:6px;box-shadow:0 10px 22px rgba(44,34,24,.08);}
+.owner-btn.logged-in{color:var(--wine);border-color:rgba(143,29,63,.25);}
+.owner-dot{width:8px;height:8px;border-radius:50%;background:var(--leaf);}
+.container{max-width:1180px;margin:0 auto;padding:2rem 1.5rem 3rem;}
+.section{display:none;}.section.active{display:block;}
+.banner{
+  min-height:330px;
+  margin-bottom:1rem;
+  padding:clamp(1.5rem,4vw,3rem);
+  border:1px solid rgba(255,255,255,.72);
+  border-radius:8px;
+  overflow:hidden;
+  position:relative;
+  background:
+    linear-gradient(100deg,rgba(23,18,15,.96) 0%,rgba(70,31,21,.88) 42%,rgba(143,29,63,.7) 70%,rgba(21,92,117,.66) 100%),
+    url("https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=1800&q=86") center/cover;
+  box-shadow:0 32px 90px rgba(23,18,15,.24);
+  color:#fff7ea;
+}
+.banner::after{content:"";position:absolute;inset:auto 0 0;height:8px;background:linear-gradient(90deg,var(--saffron),var(--rose),var(--wine),var(--peacock),var(--leaf));}
+.banner-kicker{width:max-content;max-width:100%;padding:8px 12px;border:1px solid rgba(255,247,234,.3);border-radius:6px;background:rgba(255,247,234,.16);color:#ffe0a8;font-size:12px;font-weight:900;letter-spacing:1.7px;text-transform:uppercase;}
+.banner h1{font-family:'Playfair Display',serif;font-size:clamp(42px,7vw,78px);line-height:.94;letter-spacing:0;margin:24px 0 18px;text-shadow:0 18px 35px rgba(0,0,0,.28);}
+.banner p{max-width:560px;color:rgba(255,247,234,.9);font-size:18px;line-height:1.65;}
+.banner-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px;}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:1rem 0 1.5rem;}
+.stat,.panel,.category-card,.order-card,.locked-msg,.empty{
+  background:#fffdf8;
+  border:1px solid var(--border);
+  border-radius:8px;
+  box-shadow:0 14px 36px rgba(23,18,15,.08);
+}
+.stat{position:relative;overflow:hidden;padding:1.25rem;text-align:left;}
+.stat::before{content:"";position:absolute;left:0;top:0;width:100%;height:5px;background:var(--saffron);}
+.stat:nth-child(2)::before{background:var(--leaf);}
+.stat:nth-child(3)::before{background:var(--rose);}
+.stat:nth-child(4)::before{background:var(--peacock);}
+.stat-val{font-family:'Playfair Display',serif;font-size:34px;color:var(--ink);line-height:1;}
+.stat-label{font-size:12px;color:var(--muted);margin-top:6px;text-transform:uppercase;letter-spacing:1px;font-weight:900;}
+.btn{height:40px;padding:0 18px;border-radius:8px;border:1px solid var(--border);background:#fff;color:var(--ink);font:800 14px 'DM Sans',sans-serif;cursor:pointer;transition:all .2s;white-space:nowrap;}
+.btn:hover{transform:translateY(-1px);box-shadow:0 8px 18px rgba(36,21,9,0.1);}
+.btn:active{transform:scale(.98);}
+.btn-accent{background:linear-gradient(135deg,var(--saffron),var(--rose),var(--wine));color:#fff;border:0;box-shadow:0 12px 26px rgba(109,50,27,.2);}
+.btn-ghost{background:rgba(255,247,234,.14);color:#fff7ea;border-color:rgba(255,255,255,.32);}
+.btn-sm{height:32px;padding:0 12px;font-size:13px;}
+.btn-danger{color:var(--danger);border-color:rgba(190,18,60,.25);}
+.btn-success{color:var(--success);border-color:rgba(8,127,91,.28);}
+.btn-warning{color:var(--warning);border-color:rgba(183,121,31,.32);}
+.panel{padding:1.3rem;margin-bottom:1.5rem;}
+.panel-title,.sec-title,.empty-icon,.modal-title{font-family:'Playfair Display',serif;color:var(--wine);}
+.panel-title{font-size:18px;margin-bottom:1rem;}
+.form-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+.form-grid input,.form-grid select,.modal input,.edit-row input,.edit-row select{width:100%;height:42px;padding:0 12px;background:#fff;border:1px solid var(--border);border-radius:8px;color:var(--ink);font:14px 'DM Sans',sans-serif;outline:none;}
+.form-grid input:focus,.form-grid select:focus,.modal input:focus,.edit-row input:focus,.edit-row select:focus{border-color:var(--saffron);}
+.form-label{font-size:12px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:1px;font-weight:900;}
+.form-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:12px;}
+.form-msg{font-size:13px;margin-top:10px;min-height:18px;}
+.form-msg.error{color:var(--danger);}
+.form-msg.ok{color:var(--success);}
+.category-picker-title{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:1.5rem 0 .75rem;}
+.category-picker-title h2{font-family:'Playfair Display',serif;font-size:24px;color:var(--ink);}
+.category-picker-title span{font-size:13px;color:var(--muted);font-weight:800;}
+.category-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:1.5rem;}
+.category-card{min-height:84px;padding:16px;text-align:left;cursor:pointer;font-family:'DM Sans',sans-serif;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;position:relative;overflow:hidden;}
+.category-card::before{content:"";position:absolute;left:0;top:0;width:100%;height:5px;background:linear-gradient(90deg,var(--saffron),var(--rose),var(--peacock));}
+.category-card.selected{outline:3px solid rgba(143,29,63,.18);border-color:rgba(143,29,63,.35);}
+.category-card span{font-size:18px;font-weight:900;color:var(--ink);}
+.category-card strong{min-width:34px;height:34px;border-radius:999px;display:grid;place-items:center;background:#eaf7f2;color:var(--leaf);font-size:13px;}
+.category-block{margin:0 0 2.2rem;padding:0;background:transparent;border:0;box-shadow:none;}
+.category-label{display:flex;align-items:center;gap:12px;width:100%;margin-bottom:14px;padding:12px 14px;background:linear-gradient(135deg,var(--ink),var(--wine) 48%,var(--peacock));color:#fff7ea;border-radius:6px;box-shadow:0 18px 38px rgba(23,18,15,.14);font-size:12px;text-transform:uppercase;letter-spacing:2px;font-weight:900;}
+.category-label::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--saffron);box-shadow:18px 0 0 var(--rose),36px 0 0 var(--leaf);}
+.type-group{padding:0;}
+.type-group+.type-group{margin-top:24px;padding-top:18px;border-top:1px solid var(--border);}
+.type-group-title{display:flex;align-items:center;gap:8px;width:max-content;max-width:100%;margin:0 0 12px;padding:6px 10px;border-radius:999px;background:#fffdf8;color:var(--muted);font-size:12px;font-weight:900;text-transform:uppercase;letter-spacing:1.2px;border:1px solid var(--border);box-shadow:0 10px 28px rgba(23,18,15,.07);}
+.type-group-veg .type-group-title{color:var(--leaf);background:#ecfbf4;}
+.type-group-nonveg .type-group-title{color:var(--wine);background:#fff0f4;}
+.type-group-items{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;}
+.menu-item{display:grid;grid-template-columns:1fr auto;grid-template-areas:"name price" "meta price" "buttons buttons";align-items:start;min-height:168px;gap:8px 12px;padding:18px;border:1px solid rgba(23,18,15,.09);border-radius:8px;background:linear-gradient(180deg,#fffdf8,#fff7ea);box-shadow:0 18px 42px rgba(23,18,15,.1);position:relative;overflow:hidden;}
+.menu-item::before{content:"";position:absolute;left:0;top:0;width:100%;height:5px;background:linear-gradient(90deg,var(--saffron),var(--rose));}
+.type-group-veg .menu-item::before{background:linear-gradient(90deg,var(--leaf),var(--saffron));}
+.type-group-nonveg .menu-item::before{background:linear-gradient(90deg,var(--wine),var(--rose),var(--saffron));}
+.menu-item.item-off{opacity:.58;}
+.item-topline{grid-area:name;display:flex;align-items:flex-start;gap:10px;min-width:0;}
+.type-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;margin-top:7px;}
+.dot-veg{background:var(--leaf);box-shadow:0 0 8px var(--leaf);}
+.dot-nonveg{background:var(--wine);box-shadow:0 0 8px var(--wine);}
+.item-name{font-family:'Playfair Display',serif;font-size:20px;line-height:1.15;color:var(--ink);}
+.off-pill{display:inline-flex;margin-left:6px;font:900 10px 'DM Sans',sans-serif;border-radius:999px;background:#ffe0e0;color:var(--danger);padding:2px 7px;vertical-align:middle;}
+.item-meta{grid-area:meta;color:var(--muted);font-size:12px;line-height:1.45;}
+.item-price{grid-area:price;min-width:76px;margin:0;padding:8px 10px;border-radius:8px;background:#17120f;color:#fff7ea;font-family:'Playfair Display',serif;font-size:18px;text-align:center;box-shadow:0 12px 24px rgba(23,18,15,.14);}
+.item-btns{grid-area:buttons;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-start;margin-top:8px;}
+.item-btns .btn-success{color:#fff;background:linear-gradient(135deg,var(--leaf),var(--peacock));border:0;}
+.item-btns .btn-warning{background:#fff6df;}
+.edit-row{flex-wrap:wrap;gap:8px;align-items:center;background:#fffdf8;border:1px solid var(--border);border-radius:8px;box-shadow:0 14px 32px rgba(23,18,15,.08);padding:12px;margin:8px 0 14px;}
+.edit-row input,.edit-row select{flex:1;min-width:120px;}
+.section-label{font-size:12px;text-transform:uppercase;letter-spacing:2px;color:var(--muted);margin-bottom:12px;font-weight:900;}
+.completed-label{margin-top:1.5rem;}
+.orders-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+.order-card{border-top:5px solid var(--peacock);padding:1.25rem;}
+.order-card.done{opacity:.58;border-top-color:var(--leaf);}
+.order-top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px;gap:12px;}
+.table-chip{display:inline-flex;padding:4px 9px;border-radius:999px;background:#eaf7f2;color:var(--leaf);font-size:12px;font-weight:900;margin-bottom:8px;}
+.order-name{font-size:16px;font-weight:900;}
+.order-time,.order-details{font-size:13px;color:var(--muted);}
+.order-details{margin-bottom:12px;}
+.order-footer{display:flex;justify-content:space-between;align-items:center;}
+.order-total{font-family:'Playfair Display',serif;font-size:19px;color:#6d321b;}
+.status-pill{padding:4px 10px;border-radius:20px;font-size:11px;font-weight:900;}
+.pill-new{background:#fff0d1;color:#7c3f00;border:1px solid #ffd666;}
+.pill-done{background:#e8fbf2;color:var(--leaf);border:1px solid #9be3c2;}
+.sec-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;}
+.sec-title{font-size:22px;}
+.empty{text-align:center;padding:3rem;color:var(--muted);font-size:14px;border-style:dashed;background:rgba(255,253,248,.72);}
+.empty-icon{font-size:28px;margin-bottom:10px;}
+.locked-msg{text-align:center;padding:3rem;border-style:dashed;color:var(--muted);font-size:14px;background:rgba(255,253,248,.72);}
+.locked-icon{font-size:34px;margin-bottom:14px;color:var(--wine);font-weight:900;}
+.locked-msg strong{color:var(--wine);}
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(22,17,14,.64);backdrop-filter:blur(6px);z-index:200;align-items:center;justify-content:center;padding:16px;}
+.modal-overlay.open{display:flex;}
+.modal{background:#fffdf8;border:1px solid var(--border);border-radius:8px;padding:2rem;width:min(390px,100%);box-shadow:0 30px 80px rgba(34,25,20,.35);}
+.modal-title{font-size:23px;margin-bottom:6px;}
+.modal-sub{font-size:13px;color:var(--muted);margin-bottom:1.2rem;}
+.modal label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px;font-weight:800;}
+.modal input{margin-bottom:10px;}
+.modal-btns{display:flex;gap:10px;margin-top:8px;}
+.modal-btns .btn{flex:1;height:44px;}
+.error-msg{font-size:12px;color:var(--danger);margin-bottom:10px;display:none;}
+#live-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(16px);background:#17120f;border:1px solid rgba(255,250,242,.15);color:#fff7ea;padding:10px 22px;border-radius:24px;font-size:13px;font-weight:900;opacity:0;transition:all .28s;z-index:999;pointer-events:none;box-shadow:0 12px 30px rgba(36,21,9,.14);}
+#live-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+#setup-banner{display:none;background:#fff1f1;border:1px solid rgba(220,47,2,.25);border-radius:8px;padding:1rem 1.2rem;margin-bottom:1.5rem;font-size:13px;color:#9a2a1c;line-height:1.7;}
+#setup-banner strong{display:block;color:var(--danger);font-size:14px;margin-bottom:4px;}
+#setup-banner code{background:rgba(36,21,9,.08);padding:1px 6px;border-radius:4px;font-size:12px;color:var(--ink);}
+#setup-banner a{color:var(--wine);font-weight:900;}
+.qty-row{display:flex;align-items:center;justify-content:center;margin-bottom:12px;}
+.qty-btn{width:48px;height:48px;border:1px solid var(--border);background:#fff2dc;color:var(--wine);font-size:24px;cursor:pointer;}
+.qty-btn:first-child{border-radius:8px 0 0 8px;}
+.qty-btn:last-child{border-radius:0 8px 8px 0;}
+#modal-qty-display{width:72px;height:48px;border-top:1px solid var(--border);border-bottom:1px solid var(--border);background:#fff;display:flex;align-items:center;justify-content:center;font-family:'Playfair Display',serif;font-size:26px;color:var(--wine);}
+@media(max-width:980px){
+  .type-group-items{grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@media(max-width:820px){
+  header{align-items:flex-start;gap:12px;flex-direction:column;padding:14px 1rem;}
+  .header-right{width:100%;justify-content:space-between;gap:8px;}
+  .header-tabs{flex:1;}
+  .header-tab{flex:1;padding:8px 10px;}
+  .category-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .stats,.orders-grid,.form-grid{grid-template-columns:1fr 1fr;}
+  .container{padding:1.5rem 1rem;}
+}
+@media(max-width:640px){
+  .type-group-items,.category-grid{grid-template-columns:1fr;}
+  .menu-item{min-height:auto;}
+}
+@media(max-width:480px){
+  .brand-wrap{align-items:flex-start;}
+  .brand-mark{width:48px;height:48px;}
+  .stats,.orders-grid,.form-grid{grid-template-columns:1fr;}
+  .header-right{flex-direction:column;align-items:stretch;}
+  .owner-btn{justify-content:center;}
+  .banner{padding:1.25rem;min-height:300px;}
+  .banner h1{font-size:42px;}
+  .banner p{font-size:15px;}
+  .banner-actions .btn{width:100%;}
+  .category-picker-title{align-items:flex-start;flex-direction:column;}
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand-wrap">
+    <div class="logo-wrap">
+      <div class="logo"><strong>Santosh Family Daba</strong></div>
+      <div class="phone-row">
+        <div class="phone">Cell: 6301714029</div>
+        <div class="tagline">Fresh family dining</div>
+      </div>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="header-tabs">
+      <button class="header-tab active" onclick="switchTab('menu')">Menu</button>
+      <button class="header-tab" onclick="switchTab('orders')">
+        Orders
+        <span class="badge" id="order-badge" style="display:none;"></span>
+      </button>
+    </div>
+    <button class="owner-btn" id="owner-btn" onclick="handleOwnerBtn()">
+      <span id="owner-dot-wrap"></span>
+      <span id="owner-btn-text">Owner Login</span>
+    </button>
+  </div>
+</header>
+
+<div class="container">
+  <div id="menu-section" class="section active">
+    <div id="setup-banner">
+      <strong>Firebase setup required for all-device syncing</strong>
+      Paste your Firebase project values into <code>firebaseConfig</code>. Until then, this works on this device only.
+      <a href="https://console.firebase.google.com" target="_blank">Open Firebase Console</a>
+    </div>
+
+    <section class="banner">
+      <div class="banner-kicker">Live menu and table ordering</div>
+      <h1>Santosh Family Daba</h1>
+      <p>Browse by category, order at the table, and keep owner controls ready for service.</p>
+      <div class="banner-actions">
+        <button class="btn btn-accent" onclick="document.getElementById('category-grid').scrollIntoView({behavior:'smooth'});">View Categories</button>
+        <button class="btn btn-ghost" onclick="switchTab('orders')">Owner Orders</button>
+      </div>
+    </section>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-val" id="s-total">0</div><div class="stat-label">Items</div></div>
+      <div class="stat"><div class="stat-val" id="s-active">0</div><div class="stat-label">On</div></div>
+      <div class="stat"><div class="stat-val" id="s-off">0</div><div class="stat-label">Off</div></div>
+      <div class="stat"><div class="stat-val" id="s-orders">0</div><div class="stat-label">Orders</div></div>
+    </div>
+
+    <div id="add-form" style="display:none;">
+      <div id="add-trigger" style="margin-bottom:1.5rem;">
+        <button class="btn btn-accent" onclick="openAddForm()">Add New Item</button>
+      </div>
+      <div id="add-form-card" class="panel" style="display:none;">
+        <div class="panel-title">New Menu Item</div>
+        <div class="form-grid">
+          <div>
+            <div class="form-label">Item Name</div>
+            <input id="n-name" placeholder="e.g. Paneer Curry"/>
+          </div>
+          <div>
+            <div class="form-label">Price (Rs)</div>
+            <input id="n-price" placeholder="e.g. 120" type="number"/>
+          </div>
+          <div>
+            <div class="form-label">Type</div>
+            <select id="n-type">
+              <option value="veg">Veg</option>
+              <option value="nonveg">Non-Veg</option>
+            </select>
+          </div>
+          <div>
+            <div class="form-label">Category</div>
+            <select id="n-cat">
+              <option>Starters</option><option>Curry</option><option>Dal</option><option>Roti</option><option>Rice</option>
+              <option>South Indian</option><option>North Indian</option><option>Drinks</option><option>Desserts</option>
+            </select>
+          </div>
+        </div>
+        <div id="add-form-error" class="form-msg error" style="display:none;"></div>
+        <div class="form-actions">
+          <button class="btn" onclick="closeAddForm()">Cancel</button>
+          <button class="btn btn-accent" onclick="addItem()">Save Item</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="password-panel" class="panel" style="display:none;">
+      <div class="panel-title">Change Owner Password</div>
+      <div class="form-grid">
+        <div>
+          <div class="form-label">Current Password</div>
+          <input id="old-pass" type="password"/>
+        </div>
+        <div>
+          <div class="form-label">New Password</div>
+          <input id="new-pass" type="password"/>
+        </div>
+        <div>
+          <div class="form-label">Confirm New Password</div>
+          <input id="confirm-pass" type="password"/>
+        </div>
+      </div>
+      <div id="pass-msg" class="form-msg"></div>
+      <div class="form-actions">
+        <button class="btn btn-accent" onclick="changeOwnerPassword()">Change Password</button>
+      </div>
+    </div>
+
+    <div class="category-picker-title">
+      <h2>Categories</h2>
+      <span>Choose one category to show items</span>
+    </div>
+    <div id="category-grid" class="category-grid"></div>
+    <div id="menu-list"><div class="empty"><div class="empty-icon">Categories</div>Select a category to view items.</div></div>
+  </div>
+
+  <div id="orders-section" class="section">
+    <div id="orders-locked" style="display:none;" class="locked-msg">
+      <div class="locked-icon">Locked</div>
+      <div>Orders are only visible to the <strong>Owner</strong></div>
+      <button class="btn btn-accent btn-sm" style="margin-top:16px;" onclick="openLoginModal()">Login as Owner</button>
+    </div>
+    <div id="orders-content" style="display:none;">
+      <div class="sec-header">
+        <div class="sec-title">Incoming Orders</div>
+        <button class="btn btn-sm" onclick="clearDone()">Clear Completed</button>
+      </div>
+      <div id="orders-list"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="login-modal">
+  <div class="modal">
+    <div class="modal-title">Owner Login</div>
+    <div class="modal-sub">Enter password to access owner features</div>
+    <label>Password</label>
+    <input type="password" id="pw-input" placeholder="Password"/>
+    <div class="error-msg" id="pw-error">Wrong password. Try again.</div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeLoginModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="tryLogin()">Login</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="order-modal">
+  <div class="modal">
+    <div class="modal-title" id="modal-item-name"></div>
+    <div class="modal-sub" id="modal-item-price"></div>
+    <label>Table Number</label>
+    <input id="table-no" placeholder="Enter table no"/>
+    <div class="error-msg" id="table-error">Please enter table number.</div>
+    <label style="text-align:center;margin-bottom:12px;">Quantity</label>
+    <div class="qty-row">
+      <button class="qty-btn" onclick="changeQty(-1)">-</button>
+      <div id="modal-qty-display">1</div>
+      <button class="qty-btn" onclick="changeQty(1)">+</button>
+    </div>
+    <div id="modal-total-line" style="text-align:center;font-size:14px;color:#7b604a;margin-bottom:14px;min-height:20px;"></div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeOrderModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="confirmOrder()">Take Order</button>
+    </div>
+  </div>
+</div>
+
+<div id="live-toast"></div>
+</body>
+</html>
